@@ -237,7 +237,8 @@ impl Watch {
                     let pushed = report.pushed.clone();
                     let (bridge, studio) = (bridge.clone(), self.studio());
                     tokio::spawn(async move {
-                        let Some(result) = super::check::check(&dir, &pushed, mode).await else { return };
+                        let Ok(disk) = super::scan_disk(&dir, false).await else { return };
+                        let Some(result) = super::check::check(&dir, &pushed, &disk.scripts, mode).await else { return };
                         if let Some(manifest) = load_manifest(&dir).await {
                             super::publish_analysis(&bridge, &studio, &result, &super::in_step(&manifest, &result, &pushed)).await;
                         }
@@ -308,7 +309,7 @@ pub async fn start_watch(bridge: &Arc<StudioBridge>, options: SyncOptions) -> Re
         let mut any = false;
         for path in &event.paths {
             let Some(rel) = relative(&dir, path) else { continue };
-            if rel.is_empty() || rel.split('/').any(|p| p.starts_with('.')) || rel.ends_with(".tmp") || rel == SOURCEMAP {
+            if rel.is_empty() || rel.split('/').any(|p| p.starts_with('.') && p != ".config") || rel.ends_with(".tmp") || rel == SOURCEMAP {
                 continue;
             }
             w.pending.lock().files.insert(rel);

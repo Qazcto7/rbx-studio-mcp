@@ -2,6 +2,13 @@
 
 What changed in each release, written for people using the server rather than for people reading the diff.
 
+## 1.4.0
+
+- Corona is the new default console theme: an ivory eclipse chart with solar arcs that respond to tool calls. Select it with `theme corona`.
+
+- Inspect a named live MemoryStore hash map with `datastore`: list a page of keys and values or get one key.
+- Sync checks report literal alias imports that point to a missing module, including the defining config and the resolved path.
+
 ## 1.3.0
 
 ### Added

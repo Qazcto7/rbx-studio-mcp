@@ -224,13 +224,21 @@ async fn version(program: &Path) -> Option<String> {
 }
 
 /// Checks `files` (relative to `dir`, '/'-separated). None when there is nothing to do.
-pub async fn check(dir: &Path, files: &[String], mode: Mode) -> Option<CheckResult> {
+pub async fn check(dir: &Path, files: &[String], disk: &HashMap<String, String>, mode: Mode) -> Option<CheckResult> {
     if mode == Mode::Off || files.is_empty() {
         return None;
     }
+    let mut sources: HashMap<String, String> = HashMap::new();
+    for f in files {
+        if let Ok(t) = tokio::fs::read_to_string(dir.join(f)).await {
+            sources.insert(f.clone(), crate::sync::plan::normalise(&t));
+        }
+    }
+    let mut alias_findings = super::aliases::diagnose(dir, disk, &sources).await;
     let Some(checker) = find_checker() else {
         return Some(CheckResult {
-            note: Some("Luau check skipped: no luau-lsp on PATH. Install it (github.com/JohnnyMorganz/luau-lsp/releases) or set RBX_STUDIO_MCP_LUAU_LSP to its path.".into()),
+            tool: "require aliases".into(), files: sources.len(), sources, diagnostics: alias_findings,
+            note: Some("External Luau analysis skipped: no luau-lsp on PATH. Install it (github.com/JohnnyMorganz/luau-lsp/releases) or set RBX_STUDIO_MCP_LUAU_LSP to its path.".into()),
             ..Default::default()
         });
     };
@@ -296,12 +304,6 @@ pub async fn check(dir: &Path, files: &[String], mode: Mode) -> Option<CheckResu
         }
     }
 
-    let mut sources: HashMap<String, String> = HashMap::new();
-    for f in files {
-        if let Ok(t) = tokio::fs::read_to_string(dir.join(f)).await {
-            sources.insert(f.clone(), crate::sync::plan::normalise(&t));
-        }
-    }
     let strict_files: HashSet<String> = sources.iter().filter(|(_, t)| opts_into_strict(t)).map(|(f, _)| f.clone()).collect();
     let mut kept = Vec::new();
     for d in diagnostics {
@@ -322,6 +324,7 @@ pub async fn check(dir: &Path, files: &[String], mode: Mode) -> Option<CheckResu
             kept.extend(deprecated_classes(f, text).await);
         }
     }
+    kept.append(&mut alias_findings);
     // A file that does not parse only reports why.
     let unparsed: std::collections::HashSet<String> = kept.iter().filter(|d| d.is_syntax()).map(|d| d.file.clone()).collect();
     kept.retain(|d| d.is_syntax() || !unparsed.contains(&d.file));

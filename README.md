@@ -133,6 +133,8 @@ sync op="watch"     # both ways, live, until op="stop"
 - `export` / `build` turn an instance tree (e.g. UI) into a `.build.json` file and back.
 - Pushes are checked with [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp/releases) if on `PATH`: syntax errors are held back, type errors reported. `op="check"` checks only.
 
+A literal import such as `require("@Shared/Inventory")` is checked against the nearest ancestor defining that alias in its `.config` ModuleScript. If the destination is missing from the mirror, `sync op="check"` reports the requiring file and line, config file and resolved instance path. The alias check reads literal configuration tables without executing them.
+
 ## Open Cloud
 
 Optional. These calls reach Roblox itself and need an API key:
@@ -141,6 +143,7 @@ Optional. These calls reach Roblox itself and need an API key:
 |---|---|
 | `assets op="upload"` | send a local audio, image, model or video file, get an asset id |
 | `datastore target="live"` | the running game's real player data |
+| `datastore target="live" kind="memory" op="list" store="Matchmaking"` | one page of live hash map keys and values; pass the returned cursor to continue, even after an empty page. Use `op="get" key="…"` for one item. Requires `memory-store.hash-map:read` and the panel’s data permission |
 | `execute_luau target="live"` | run a script on the published place |
 | `universe` | restart servers, message them, ban players, read logs and analytics, sell products and passes, schedule events |
 | also | `assets op="grant"`, `op="publish"`, `script_read`/`script_edit target="live"` |
@@ -167,7 +170,7 @@ The key lives in `~/.rbx-studio-mcp/credentials.json`, never in the place or the
 
 Every call is logged with its duration. The command line at the bottom takes `help`.
 
-- **Themes:** Nebula, Ember, Tide, Galaxy, Aurora, Monolith (`theme <name>`, `background off`).
+- **Themes:** Corona (default), Nebula, Ember, Tide, Galaxy, Aurora, Monolith. Use `theme corona` for the solar eclipse or `background off` for plain paper.
 - **Agents in Studio:** `chat on` sends what you type to a coding agent on your PATH (31 supported: Claude Code, Codex, Gemini…). `agent` lists them, `agent use <id>` picks one. Billed by that agent; **stop** cancels.
 - **Playtests:** `playpanel on` shows the panel during playtests (`left`, `right`, `bottom`, `float`).
 

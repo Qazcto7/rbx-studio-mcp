@@ -6,6 +6,39 @@ use crate::errors::{Result, ToolError};
 use crate::format::prune;
 use serde_json::{Value, json};
 
+/// Read one page at a time. Even a page containing no keys may have a successor.
+pub async fn read_hash_map<Fut>(
+    send: impl Fn(Call) -> Fut + Send + Sync,
+    universe: &str, map: &str, key: Option<&str>, cursor: Option<&str>, limit: usize, op: &str,
+) -> Result<Value>
+where
+    Fut: Future<Output = Result<Value>> + Send,
+{
+    const READ: &str = "memory-store.hash-map:read";
+    let path = format!("/cloud/v2/universes/{}/memory-store/hash-maps/{}/items", enc(universe), enc(map));
+    if op == "get" {
+        let key = key.filter(|s| !s.is_empty()).ok_or_else(|| ToolError::bad_params("get needs a key."))?;
+        let item = match send(Call::get(format!("{path}/{}", enc(key)), READ)).await {
+            Ok(item) => item,
+            Err(error) if error.code == "NOT_FOUND" => return Ok(json!({"store":map, "key":key, "exists":false})),
+            Err(error) => return Err(error),
+        };
+        return Ok(json!({"store":map, "key":key, "exists":true, "value":item["value"], "expireTime":item["expireTime"]}));
+    }
+    let page = send(Call::get(&path, READ).query("maxPageSize", limit.clamp(1, 200)).query_opt("pageToken", cursor)).await?;
+    let keys: std::collections::BTreeSet<&str> = page["items"].as_array().into_iter().flatten().filter_map(|item| item["id"].as_str()).collect();
+    let keys: Vec<_> = keys.into_iter().collect();
+    let mut items = Vec::new();
+    // Roblox can return more keys than maxPageSize. Batch Get accepts at most 200.
+    for batch in keys.chunks(200) {
+        let result = send(Call::post(format!("{path}:batchGet"), READ).json(json!({"keys":batch}))).await?;
+        for item in result["items"].as_array().into_iter().flatten() {
+            items.push(json!({"key":item["id"], "value":item["value"]}));
+        }
+    }
+    Ok(json!({"store":map, "cursor":page["nextPageToken"].as_str().filter(|s| !s.is_empty()), "items":items}))
+}
+
 fn entries_path(universe: &str, store: &str, scope: Option<&str>) -> String {
     let base = format!("/cloud/v2/universes/{}/data-stores/{}", enc(universe), enc(store));
     // No scope means "all scopes", not "the default one".
@@ -19,6 +52,37 @@ fn id_of(path: Option<&Value>) -> String {
     let p = path.and_then(Value::as_str).unwrap_or("");
     let last = p.rsplit('/').next().unwrap_or("");
     percent_decode(last)
+}
+
+#[cfg(test)]
+mod hash_map_tests {
+    use super::*;
+    #[tokio::test]
+    async fn empty_pages_keep_the_cursor() {
+        let response = read_hash_map(|request: Call| async move {
+            assert_eq!(request.method, reqwest::Method::GET);
+            assert_eq!(request.path, "/cloud/v2/universes/123/memory-store/hash-maps/A%2FB/items");
+            assert!(request.query.contains(&("pageToken".into(), "previous".into())));
+            Ok(json!({"nextPageToken":"continue"}))
+        }, "123", "A/B", None, Some("previous"), 20, "list").await.unwrap();
+        assert_eq!(response["items"], json!([]));
+        assert_eq!(response["cursor"], "continue");
+    }
+
+    #[tokio::test]
+    async fn batches_deduplicate_and_preserve_json_values() {
+        let response = read_hash_map(|request: Call| async move {
+            assert_eq!(request.scope, "memory-store.hash-map:read");
+            if request.method == reqwest::Method::GET {
+                return Ok(json!({"items":[{"id":"a"},{"id":"a"},{"id":"expired"}]}));
+            }
+            assert!(request.path.ends_with("/items:batchGet"));
+            let super::super::Body::Json(body) = request.body else { panic!("expected JSON") };
+            assert_eq!(body["keys"], json!(["a","expired"]));
+            Ok(json!({"items":[{"id":"a","value":{"nested":null}}]}))
+        }, "123", "Sessions", None, None, 50, "list").await.unwrap();
+        assert_eq!(response["items"], json!([{"key":"a","value":{"nested":null}}]));
+    }
 }
 
 fn percent_decode(s: &str) -> String {

@@ -58,7 +58,7 @@ struct Args {
     /// 'data' = DataStoreService, permanent and versioned. 'memory' = MemoryStoreService, shared and expiring. They are separate storage — a key in one is not in the other.
     #[serde(default)]
     kind: Kind,
-    /// Data store name, or the sorted map's name for memory. Omit on `list` to see which stores exist.
+    /// Data store name, or the memory map name (sorted map in Studio, hash map for live reads). Omit on `list` to see which stores exist.
     store: Option<String>,
     /// DataStore scope, if the game uses them. Omit for the default — but if a store reads as empty and you expected data, a scope is the usual reason.
     scope: Option<String>,
@@ -99,15 +99,6 @@ fn op_name(op: Op) -> &'static str {
 }
 
 async fn live_path(ctx: &Ctx, a: &Args) -> Result<ToolResult> {
-    if a.kind == Kind::Memory {
-        return Err(ToolError::hint(
-            "UNSUPPORTED",
-            "MemoryStore over Open Cloud is not wired up here yet (target=\"live\").",
-            "Use target=\"studio\" for now. Roblox does expose memory stores over Open Cloud (queues and sorted maps under \
-             /cloud/v2/universes/.../memory-store), it simply has no route through this tool yet — so this is a gap \
-             here, not a platform limit.",
-        ));
-    }
     let op = op_name(a.op);
     if matches!(a.op, Op::Set | Op::Remove | Op::Increment) && a.confirm != Some(true) {
         return Err(ToolError::hint(
@@ -123,6 +114,18 @@ async fn live_path(ctx: &Ctx, a: &Args) -> Result<ToolResult> {
         Target { universe_id: Some(&universe), place_id: None, explicit: a.universe_id.is_some(), studio_id: a.studio_id.as_deref() },
     )
     .await?;
+    if a.kind == Kind::Memory {
+        let map = a.store.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| ToolError::bad_params("Specify the hash map name in store."))?;
+        if a.prefix.is_some() || a.scope.is_some() || a.at.is_some() || a.version.is_some() {
+            return Err(ToolError::bad_params("Live hash maps do not support prefixes, scopes or historical reads."));
+        }
+        let credentials = &credentials;
+        let result = cloud::data::read_hash_map(
+            |request| async move { cloud::call(credentials, &request).await },
+            &universe, map, a.key.as_deref(), a.cursor.as_deref(), a.limit.unwrap_or(50), op,
+        ).await?;
+        return Ok(json(&result, None));
+    }
     let ordered = a.kind == Kind::Ordered;
     let result = cloud::data::run(
         &credentials,
@@ -174,6 +177,9 @@ async fn live_path(ctx: &Ctx, a: &Args) -> Result<ToolResult> {
 }
 
 async fn datastore(ctx: Arc<Ctx>, a: Args) -> Result<ToolResult> {
+    if a.target == Where::Live && a.kind == Kind::Memory && !matches!(a.op, Op::List | Op::Get) {
+        return Err(ToolError::hint("UNSUPPORTED", "Live MemoryStore hash maps support list and get.", "Use list with a map name, or get with a map name and key."));
+    }
     if a.op == Op::Snapshot {
         let universe = cloud::require_universe(a.universe_id.as_deref()).await?;
         cloud::assert_targets_open_place(
@@ -269,7 +275,7 @@ pub fn tools() -> Vec<Tool> {
          instance right'; this one answers 'is what the player saved right', which is a different question and the one \
          behind most reports of lost progress, reset stats, or items that come back after a rejoin.\n\n\
          `kind=\"data\"` (the default) is DataStoreService: permanent, per-player, and version-tracked. `kind=\"memory\"` \
-         is MemoryStoreService: a shared scratchpad that expires on its own — queues, locks, live leaderboards.\n\n\
+         is MemoryStoreService. With target=\"live\" and a hash map name in store, list returns keys and values plus a cursor, and get reads one key.\n\n\
          The workflow for a bug report is: `list` with no store to see what exists, `list` with one to see its keys, \
          `get` the player's key, and — the part worth knowing about — `versions` then `get` with a `version` to see what \
          that same key held BEFORE it broke. You cannot diagnose a bad save by looking only at the bad save.\n\n\

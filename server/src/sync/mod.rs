@@ -5,6 +5,7 @@
 //! file's last hash. Nothing is deleted on a first sync, disk deletions go to a
 //! trash folder, and a folder remembers which place it belongs to.
 
+mod aliases;
 pub mod check;
 pub mod plan;
 mod watch;
@@ -168,7 +169,7 @@ pub struct DiskState {
 }
 
 /// Every script and build file under `dir`; dot-folders, node_modules and symlinks skipped.
-async fn scan_disk(dir: &Path) -> Result<DiskState> {
+async fn scan_disk(dir: &Path, check_only: bool) -> Result<DiskState> {
     let dir = dir.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let mut state = DiskState::default();
@@ -182,7 +183,8 @@ async fn scan_disk(dir: &Path) -> Result<DiskState> {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let Ok(kind) = entry.file_type() else { continue };
-                if name.starts_with('.') || name == "node_modules" || kind.is_symlink() {
+                let config_module = (kind.is_dir() && name == ".config") || (check_only && matches!(name.as_str(), ".config.luau" | ".config.lua"));
+                if (name.starts_with('.') && !config_module) || name == "node_modules" || kind.is_symlink() {
                     continue;
                 }
                 let full = entry.path();
@@ -484,13 +486,13 @@ pub fn in_step(manifest: &Manifest, result: &check::CheckResult, files: &[String
 /// Luau check over the folder's script files (or just `only`), without syncing.
 /// Findings for scripts in step with Studio also reach its Script Analysis.
 pub async fn run_check(bridge: &Arc<StudioBridge>, studio_id: Option<&str>, dir: &Path, only: Option<&[String]>, mode: check::Mode) -> Result<Option<check::CheckResult>> {
-    let disk = scan_disk(dir).await?;
+    let disk = scan_disk(dir, true).await?;
     let mut files: Vec<String> = match only {
         Some(list) => list.iter().map(|f| f.replace('\\', "/")).filter(|f| disk.scripts.contains_key(f)).collect(),
-        None => disk.scripts.into_keys().collect(),
+        None => disk.scripts.keys().cloned().collect(),
     };
     files.sort();
-    let result = check::check(dir, &files, if mode == check::Mode::Off { check::Mode::Default } else { mode }).await;
+    let result = check::check(dir, &files, &disk.scripts, if mode == check::Mode::Off { check::Mode::Default } else { mode }).await;
     if let Some(r) = &result
         && let Some(manifest) = load_manifest(dir).await
         && let Ok(session) = target_session(bridge, studio_id).await
@@ -564,7 +566,7 @@ async fn sync_once(bridge: &Arc<StudioBridge>, options: &SyncOptions) -> Result<
     let roots = options.roots.clone().or(manifest.roots.clone());
     let scan = scan_studio(bridge, &studio_id, roots.as_ref(), true, quiet).await?;
     let studio = plan::layout(&scan);
-    let mut disk = scan_disk(dir).await?;
+    let mut disk = scan_disk(dir, false).await?;
     let in_scope = |p: &str| scan.roots.iter().any(|r| p == r || p.starts_with(&format!("{r}.")));
     // Files outside the roots are left alone, as scripts are.
     let root_dirs: Vec<String> = scan
@@ -705,7 +707,7 @@ async fn sync_once(bridge: &Arc<StudioBridge>, options: &SyncOptions) -> Result<
             }
         }
         write_sourcemap(dir, &ahead, &scan).await;
-        report.check = check::check(dir, &outgoing, options.check).await;
+        report.check = check::check(dir, &outgoing, &disk.scripts, options.check).await;
         if options.block_syntax && !options.dry_run
             && let Some(result) = &report.check
         {
@@ -1342,7 +1344,7 @@ pub async fn run_build(bridge: &Arc<StudioBridge>, options: &SyncOptions, files:
     let session = target_session(bridge, options.studio_id.as_deref()).await?;
     let mut manifest = load_manifest(&options.dir).await.unwrap_or_default();
     assert_place(options, &manifest, &session)?;
-    let disk = scan_disk(&options.dir).await?;
+    let disk = scan_disk(&options.dir, false).await?;
     let scan = scan_studio(bridge, &session.identity.studio_id, options.roots.as_ref().or(manifest.roots.as_ref()), false, false).await?;
     let mut report = SyncReport::new(&options.dir, &session.identity.place_name);
     let only: Option<Vec<String>> = files.map(|f| f.into_iter().map(|x| x.replace('\\', "/")).collect());
