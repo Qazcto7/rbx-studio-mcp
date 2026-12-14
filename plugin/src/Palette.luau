@@ -41,6 +41,26 @@ end
 
 local THEMES: { Theme } = {
 	freeze({
+		id = "corona",
+		label = "Corona",
+		blurb = "a solar eclipse on an ivory star chart; calls flare along the limb",
+		backdrop = "eclipse",
+		accent = rgb(201, 72, 30),
+		deep = rgb(253, 248, 229),
+		palette = {
+			background = rgb(250, 245, 227),
+			surface = rgb(251, 247, 232),
+			rule = rgb(145, 98, 65),
+			text = rgb(32, 38, 45),
+			dim = rgb(86, 82, 73),
+			green = rgb(25, 96, 76),
+			red = rgb(152, 41, 38),
+			amber = rgb(128, 72, 14),
+			cyan = rgb(32, 88, 125),
+			violet = rgb(97, 63, 135),
+		},
+	}),
+	freeze({
 		id = "nebula",
 		label = "Nebula",
 		blurb = "navy, light-blue lines, a drifting constellation",

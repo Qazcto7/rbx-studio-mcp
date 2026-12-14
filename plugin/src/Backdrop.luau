@@ -1036,7 +1036,115 @@ local function galaxy(root: Frame, color: Color3): Effect
 	}
 end
 
+-- An eclipse chart. All positions are in plate coordinates; only the plate's
+-- scale changes when the widget is resized. Each call excites a solar loop.
+local function eclipse(root: Frame, ink: Color3): Effect
+	local copper = Color3.fromRGB(209, 79, 32)
+	local gold = Color3.fromRGB(246, 180, 68)
+	-- The path of totality crosses the chart and runs behind the solar plate.
+	-- Alternate strokes and contact marks, like an engraved ephemeris.
+	local track: {Frame} = {}
+	for i = 1, 38 do
+		local mark = frame(root, Vector2.zero, ink, if i % 9 == 0 then 0.46 else 0.78)
+		if i % 9 == 0 then round(mark) end
+		table.insert(track, mark)
+	end
+	local chartSize = Vector2.zero
+	local plate = frame(root, Vector2.new(240, 240), ink, 1)
+	plate.Name = "EclipsePlate"
+	plate.Position = UDim2.fromScale(0.82, 0.69)
+	local scale = Instance.new("UIScale")
+	scale.Parent = plate
+	local function disc(diameter: number, color: Color3, transparency: number): Frame
+		local discFrame = frame(plate, Vector2.new(diameter, diameter), color, transparency)
+		discFrame.Position = UDim2.fromOffset(120, 120)
+		round(discFrame)
+		return discFrame
+	end
+	for _, radius in { 83, 106 } do
+		local ring = disc(2 * radius, ink, 1)
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = ink
+		stroke.Transparency = 0.65
+		stroke.Parent = ring
+	end
+	for i = 0, 59 do
+		local angle = math.rad(i * 6)
+		local dx, dy = math.cos(angle), math.sin(angle)
+		local length = if i % 5 == 0 then 7 else 2
+		local tick = frame(plate, Vector2.zero, ink, if i % 5 == 0 then 0.34 else 0.66)
+		stretch(tick, 120 + 106 * dx, 120 + 106 * dy, 120 + (106 + length) * dx, 120 + (106 + length) * dy)
+	end
+
+	-- Magnetic arches leave and re-enter the solar limb. Reuse their segments
+	-- during bursts, including when many tools finish in the same frame.
+	local arches: { { angle: number, height: number, charge: number, lines: {Frame} } } = {}
+	for index, angle in { -2.77, -2.42, -1.05, 0.34, 1.52, 2.26 } do
+		local lines: {Frame} = {}
+		for _ = 1, 10 do
+			table.insert(lines, frame(plate, Vector2.zero, copper, 0.32))
+		end
+		table.insert(arches, { angle = angle, height = 11 + (index * 7) % 18, charge = 0, lines = lines })
+	end
+	disc(116, gold, 0.63)
+	disc(108, copper, 0)
+	disc(103, gold, 0)
+	local moon = disc(100, Color3.fromRGB(40, 43, 53), 0)
+	local bead = disc(5, Color3.fromRGB(255, 246, 202), 0)
+	local phase, nextArch = 0, 1
+	return {
+		step = function(dt, size)
+			phase += math.min(dt, 0.15)
+			if size ~= chartSize then
+				chartSize = size
+				scale.Scale = math.clamp(math.min(size.X / 475, size.Y / 410), 0.32, 1.45)
+				for i, mark in track do
+					local t = (i - 1) / #track
+					local x = size.X * t
+					local y = size.Y * (0.69 + 0.40 * (t - 0.82) + 0.83 * (t - 0.82)^2)
+					local dx = size.X / #track * 0.65
+					local dy = dx * size.Y / size.X * (0.40 + 1.66 * (t - 0.82))
+					if i % 9 == 0 then
+						mark.Position = UDim2.fromOffset(x, y)
+						mark.Size = UDim2.fromOffset(4, 4)
+					else
+						stretch(mark, x, y, x + dx, y + dy)
+					end
+				end
+			end
+			local drift = math.sin(phase * 0.13)
+			moon.Position = UDim2.fromOffset(122 + 2.5 * drift, 119 + drift)
+			local contact = 2.72 + 0.18 * drift
+			bead.Position = UDim2.fromOffset(120 + 52 * math.cos(contact), 120 + 52 * math.sin(contact))
+			for _, arch in arches do
+				arch.charge = math.max(0, arch.charge - dt * 0.65)
+				local ax = arch.angle - 0.15
+				local x, y = 120 + 53 * math.cos(ax), 120 + 53 * math.sin(ax)
+				local height = arch.height + 2 * math.sin(phase * 0.5 + ax) + arch.charge * 25
+				for i, line in arch.lines do
+					local t = i / #arch.lines
+					local angle = ax + t * 0.30
+					local radius = 53 + math.sin(math.pi * t) * height
+					local nx, ny = 120 + radius * math.cos(angle), 120 + radius * math.sin(angle)
+					stretch(line, x, y, nx, ny)
+					line.BackgroundTransparency = 0.35 - arch.charge * 0.35
+					x, y = nx, ny
+				end
+			end
+		end,
+		pulse = function(tint)
+			local arch = arches[nextArch]
+			nextArch = nextArch % #arches + 1
+			arch.charge = 1
+			for _, line in arch.lines do
+				line.BackgroundColor3 = tint
+			end
+		end,
+	}
+end
+
 local EFFECTS: { [string]: (Frame, Color3) -> Effect } = {
+	eclipse = eclipse,
 	constellation = constellation,
 	embers = embers,
 	waves = waves,

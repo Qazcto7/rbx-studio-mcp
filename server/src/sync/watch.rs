@@ -237,7 +237,8 @@ impl Watch {
                     let pushed = report.pushed.clone();
                     let (bridge, studio) = (bridge.clone(), self.studio());
                     tokio::spawn(async move {
-                        let Some(result) = super::check::check(&dir, &pushed, mode).await else { return };
+                        let Ok(disk) = super::scan_disk(&dir, false).await else { return };
+                        let Some(result) = super::check::check(&dir, &pushed, &disk.scripts, mode).await else { return };
                         if let Some(manifest) = load_manifest(&dir).await {
                             super::publish_analysis(&bridge, &studio, &result, &super::in_step(&manifest, &result, &pushed)).await;
                         }
@@ -308,7 +309,7 @@ pub async fn start_watch(bridge: &Arc<StudioBridge>, options: SyncOptions) -> Re
         let mut any = false;
         for path in &event.paths {
             let Some(rel) = relative(&dir, path) else { continue };
-            if rel.is_empty() || rel.split('/').any(|p| p.starts_with('.')) || rel.ends_with(".tmp") || rel == SOURCEMAP {
+            if rel.is_empty() || rel.split('/').any(|p| p.starts_with('.') && p != ".config") || rel.ends_with(".tmp") || rel == SOURCEMAP {
                 continue;
             }
             w.pending.lock().files.insert(rel);
@@ -372,8 +373,18 @@ pub async fn start_watch(bridge: &Arc<StudioBridge>, options: SyncOptions) -> Re
         }));
     }
     *watch.tasks.lock() = tasks;
+    // Two calls for one folder can both get this far, since the first sync
+    // awaits. The loser stands down, or its tasks would run on unstoppable.
+    let mut watches = WATCHES.lock();
+    if let Some(existing) = watches.get(&options.dir) {
+        *watch.watcher.lock() = None;
+        for t in watch.tasks.lock().drain(..) {
+            t.abort();
+        }
+        return Ok((existing.state.lock().clone(), first, true));
+    }
     let state = watch.state.lock().clone();
-    WATCHES.lock().insert(options.dir.clone(), watch);
+    watches.insert(options.dir.clone(), watch);
     Ok((state, first, false))
 }
 

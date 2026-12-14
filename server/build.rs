@@ -9,7 +9,11 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let root = manifest.parent().unwrap().to_path_buf();
+    let root = if manifest.join("plugin/src").is_dir() {
+        manifest.clone() // Cargo release archive, with the plugin and profiler bundled.
+    } else {
+        manifest.parent().unwrap().to_path_buf()
+    };
     let src = root.join("plugin").join("src");
     println!("cargo:rerun-if-changed={}", src.display());
     println!("cargo:rerun-if-changed={}", root.join("package.json").display());

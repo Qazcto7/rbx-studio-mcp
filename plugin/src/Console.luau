@@ -2745,7 +2745,8 @@ function Console.mount(parent: Instance, handlers: Handlers)
 	-- shrink, so a full-width log ran 12px past the panel's right edge.
 	list.Size = UDim2.new(1, -16, 0, 0)
 	list.AutomaticSize = Enum.AutomaticSize.Y
-	list.BackgroundTransparency = 1
+	themed(list, "BackgroundColor3", "surface")
+	list.BackgroundTransparency = if Palette.theme().id == "corona" then 0.10 else 1
 	list.BorderSizePixel = 0
 	list.Parent = scroller
 	state.list = list
@@ -3097,6 +3098,9 @@ end
 ]]
 function Console.applyTheme()
 	PALETTE = Palette.get()
+	if state.list then
+		state.list.BackgroundTransparency = if Palette.theme().id == "corona" then 0.10 else 1
+	end
 	for _, role in roles do
 		if role.instance.Parent ~= nil or role.instance:IsA("UIStroke") then
 			pcall(function()

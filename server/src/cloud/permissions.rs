@@ -39,8 +39,8 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         id: "data",
-        label: "read and write data stores and ordered data stores",
-        scopes: &["universe-datastores.", "universe.ordered-data-store."],
+        label: "access data stores, ordered data stores and live hash maps",
+        scopes: &["universe-datastores.", "universe.ordered-data-store.", "memory-store.hash-map:read"],
         on_by_default: false,
     },
     Group {

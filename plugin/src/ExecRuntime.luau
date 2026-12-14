@@ -123,8 +123,16 @@ Runtime.describe = describe
 
 	It is not persistence. Whatever is still running when `settle` ends is
 	stopped with the relay, exactly as before.
+
+	`stopped` is polled while the chunk yields (and while settling); true
+	abandons it because the caller cancelled.
 ]]
-function Runtime.run(chunk: () -> ...any, timeout: number?, settle: number?): { [string]: any }
+function Runtime.run(
+	chunk: () -> ...any,
+	timeout: number?,
+	settle: number?,
+	stopped: (() -> boolean)?
+): { [string]: any }
 	-- Captured rather than inferred: a chunk's prints are usually the point, and
 	-- reading them back from the log afterwards would also pick up whatever else
 	-- the place logged in the meantime.
@@ -162,13 +170,27 @@ function Runtime.run(chunk: () -> ...any, timeout: number?, settle: number?): { 
 
 	local started = os.clock()
 	local results: any = nil
-	if timeout then
+	if timeout or stopped then
+		-- A chunk that never yields finishes inside task.spawn, so the common
+		-- case pays nothing for being stoppable.
 		local worker = task.spawn(function() results = table.pack(pcall(chunk :: any)) end)
-		local deadline = started + timeout
-		while results == nil and os.clock() < deadline do task.wait() end
+		local deadline = if timeout then started + timeout else math.huge
+		local abandoned = false
+		while results == nil and os.clock() < deadline do
+			if stopped and stopped() then
+				abandoned = true
+				break
+			end
+			task.wait()
+		end
 		if results == nil then
 			task.cancel(worker)
-			results = table.pack(false, "CLIENT_TIMEOUT: execution exceeded " .. tostring(timeout) .. "s")
+			results = table.pack(
+				false,
+				if abandoned
+					then "CANCELLED: the request was cancelled while the code was still running"
+					else "CLIENT_TIMEOUT: execution exceeded " .. tostring(timeout) .. "s"
+			)
 		end
 	else
 		results = table.pack(pcall(chunk :: () -> ...any))
@@ -177,7 +199,7 @@ function Runtime.run(chunk: () -> ...any, timeout: number?, settle: number?): { 
 
 	if settle ~= nil and settle > 0 then
 		local holdUntil = os.clock() + settle
-		while os.clock() < holdUntil do
+		while os.clock() < holdUntil and not (stopped and stopped()) do
 			task.wait()
 		end
 	end
