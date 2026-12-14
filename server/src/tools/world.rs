@@ -24,6 +24,15 @@ enum GeoOp {
     Segment,
     Mesh,
     Mirror,
+    Primitive,
+}
+
+/// The engine's own basic mesh shapes: the ones with no Part equivalent.
+#[derive(Deserialize, Serialize, JsonSchema, PartialEq, Clone, Copy)]
+enum PrimitiveShape {
+    Capsule,
+    Cone,
+    RoundedBox,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema, Clone, Copy)]
@@ -55,9 +64,13 @@ fn half() -> f64 {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct GeoArgs {
-    /// 'union' merges, 'subtract' cuts `with` out of `path`, 'intersect' keeps only the overlap, 'fragment' shatters into debris, 'sweep' builds a motion volume, 'segment' cuts a mesh into named parts, 'mesh' reads triangle counts, 'mirror' flips instances across a plane.
+    /// 'union' merges, 'subtract' cuts `with` out of `path`, 'intersect' keeps only the overlap, 'fragment' shatters into debris, 'sweep' builds a motion volume, 'segment' cuts a mesh into named parts, 'mesh' reads triangle counts, 'mirror' flips instances across a plane, 'primitive' builds a Capsule, Cone or RoundedBox from nothing.
     op: GeoOp,
-    /// The part being operated on - the one cut from, for subtract. Required for every op except mesh and mirror, which take `paths`.
+    /// primitive only: which solid to build. These three have no Part equivalent, so this is the only way to make one without importing a mesh.
+    shape: Option<PrimitiveShape>,
+    /// primitive only: extent in studs, e.g. "4, 8, 4". Defaults to the engine default.
+    size: Option<String>,
+    /// The part being operated on - the one cut from, for subtract. Required for every op except mesh, mirror and primitive, which take `paths`/`shape` instead.
     path: Option<String>,
     /// mirror only: the plane position, e.g. "0, 0, 0". Defaults to the middle of what is being mirrored, which flips it in place.
     about: Option<String>,
@@ -112,7 +125,7 @@ struct GeoArgs {
     /// segment only: scale so the longest side is this many studs.
     #[schemars(range(min = 0.000001))]
     scale_to: Option<f64>,
-    /// segment only: anchor every part.
+    /// segment and primitive only: anchor every part.
     #[serde(default = "super::d::t")]
     anchor: bool,
     /// Leave the input parts in place instead of consuming them.
@@ -137,6 +150,20 @@ fn undo_line(r: &Value) -> Option<String> {
 
 fn strs(v: &Value, key: &str) -> Vec<String> {
     arr_of(v, key).iter().map(|x| disp(Some(x))).collect()
+}
+
+/// The `geometry.primitive` params, or why there are none: `primitive` builds
+/// from nothing, so it has no `path` to resolve and runs before the shared
+/// "needs `path`" guard — but a shape it was never given must be answered here,
+/// not sent to Studio as a blank call.
+fn primitive_call(a: &GeoArgs) -> Result<Value, String> {
+    let Some(shape) = a.shape else {
+        return Err("primitive needs `shape` — one of \"Capsule\", \"Cone\" or \"RoundedBox\".".to_string());
+    };
+    Ok(json!({
+        "shape": shape, "size": a.size, "position": a.position,
+        "name": a.name, "parent": a.parent, "anchor": a.anchor,
+    }))
 }
 
 async fn geometry(ctx: Arc<Ctx>, a: GeoArgs) -> Result<ToolResult> {
@@ -174,6 +201,14 @@ async fn geometry(ctx: Arc<Ctx>, a: GeoArgs) -> Result<ToolResult> {
             )
             .text_of();
             return Ok(text(if failures.is_empty() { rendered } else { format!("{rendered}\n\nSkipped:\n  {}", failures.join("\n  ")) }));
+        }
+        GeoOp::Primitive => {
+            let params = match primitive_call(&a) {
+                Ok(params) => params,
+                Err(message) => return Ok(error_text(message)),
+            };
+            let r = call(&ctx, "geometry.primitive", params, studio, Some(60_000.0)).await?;
+            return Ok(json(&r, Some("Anchored by default; set `anchor: false` to leave it unanchored.")));
         }
         _ => {}
     }
@@ -991,6 +1026,8 @@ pub fn tools() -> Vec<Tool> {
             "Every operation that reshapes solid geometry, in one place.\n\n\
              **Boolean** - `union` merges parts into one solid, `subtract` cuts the `with` parts out of `path`, \
              `intersect` keeps only the overlap. This is how to build a shape that is not a box without importing a mesh.\n\n\
+             `primitive` builds one of the engine's capsule, cone or rounded-box solids from nothing — shapes a Part's \
+             `Shape` cannot be, and the only way to get one without importing a mesh asset.\n\n\
              **Breaking apart** - `fragment` shatters a part into random debris, for destruction. `segment` is the \
              opposite kind of break: it cuts a MeshPart into parts you NAME, so a solid car mesh becomes a body and four \
              wheels a script can find and turn. Use `fragment` for rubble and `segment` for articulation.\n\n\
@@ -1125,4 +1162,34 @@ pub fn tools() -> Vec<Tool> {
             collision,
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primitive_forwards_shape_and_placement_and_refuses_blank() {
+        // A known shape forwards every placement field (anchor defaults true).
+        let a: GeoArgs = serde_json::from_value(json!({
+            "op": "primitive", "shape": "Capsule", "size": "4, 8, 4",
+            "position": "0, 5, 0", "name": "Pill", "parent": "Workspace.Deco",
+        }))
+        .unwrap();
+        assert_eq!(
+            primitive_call(&a).unwrap(),
+            json!({ "shape": "Capsule", "size": "4, 8, 4", "position": "0, 5, 0", "name": "Pill", "parent": "Workspace.Deco", "anchor": true })
+        );
+
+        // Every documented shape reaches the plugin under its own name.
+        for shape in ["Capsule", "Cone", "RoundedBox"] {
+            let a: GeoArgs = serde_json::from_value(json!({ "op": "primitive", "shape": shape })).unwrap();
+            assert_eq!(primitive_call(&a).unwrap()["shape"], json!(shape));
+        }
+
+        // Omitting `shape` is answered here, never sent to Studio as a blank call.
+        let a: GeoArgs = serde_json::from_value(json!({ "op": "primitive" })).unwrap();
+        let err = primitive_call(&a).unwrap_err();
+        assert!(err.contains("primitive needs `shape`"), "{err}");
+    }
 }

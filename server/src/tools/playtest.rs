@@ -11,16 +11,15 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The studioId of the running playtest's server session, or None.
-pub async fn find_playtest_session(ctx: &Ctx, exclude: &HashSet<String>) -> Result<Option<String>> {
+/// Every running playtest server session's studioId, direct matches first.
+pub async fn find_playtest_sessions(ctx: &Ctx, exclude: &HashSet<String>) -> Result<Vec<String>> {
     let sessions = ctx.bridge.sessions().await?.list;
     let is_playtest = |c: &str| c.contains("playtest") && !c.contains("client");
-    if let Some(s) = sessions
+    let mut found: Vec<String> = sessions
         .iter()
-        .find(|s| !exclude.contains(&s.identity.studio_id) && s.identity.context.as_deref().is_some_and(is_playtest))
-    {
-        return Ok(Some(s.identity.studio_id.clone()));
-    }
+        .filter(|s| !exclude.contains(&s.identity.studio_id) && s.identity.context.as_deref().is_some_and(is_playtest))
+        .map(|s| s.identity.studio_id.clone())
+        .collect();
     let unknown: Vec<String> = sessions
         .iter()
         .filter(|s| !exclude.contains(&s.identity.studio_id) && s.identity.context.is_none())
@@ -36,7 +35,18 @@ pub async fn find_playtest_session(ctx: &Ctx, exclude: &HashSet<String>) -> Resu
         }
     }))
     .await;
-    Ok(probed.into_iter().flatten().next())
+    found.extend(probed.into_iter().flatten());
+    Ok(found)
+}
+
+/// The studioId of the running playtest's server session, or None.
+pub async fn find_playtest_session(ctx: &Ctx, exclude: &HashSet<String>) -> Result<Option<String>> {
+    Ok(find_playtest_sessions(ctx, exclude).await?.into_iter().next())
+}
+
+/// The one playtest session to route an untargeted playtest call to, if unambiguous.
+fn only_playtest(playtests: &[String]) -> Option<String> {
+    (playtests.len() == 1).then(|| playtests[0].clone())
 }
 
 const HEAVY_STOP_WAIT: Duration = Duration::from_secs(120);
@@ -238,6 +248,22 @@ async fn playtest(ctx: Arc<Ctx>, a: PlayArgs) -> Result<ToolResult> {
                 return Ok(json(&body, note.as_deref()));
             }
         }
+
+    // State is routed like stop: with an editor and its playtest both connected an
+    // untargeted call is AMBIGUOUS_STUDIO, yet the one running playtest is the only
+    // session whose state the caller can mean. Exactly one must be running; with
+    // none (a start still pending on Linux) the call falls through to the editor,
+    // whose testPending state is the one that matters then.
+    if a.op == PlayOp::State
+        && a.studio_id.as_deref().is_none_or(|s| s.is_empty())
+        && let Some(playtest) = only_playtest(&find_playtest_sessions(&ctx, &HashSet::new()).await?)
+    {
+        let r = call(&ctx, "playtest.control", json!({ "op": "state" }), Some(&playtest), Some(30_000.0)).await?;
+        let mut extra = Map::new();
+        extra.insert("studioId".into(), json!(playtest));
+        let note = pending_start_note(state_of(&r), cfg!(target_os = "linux"));
+        return Ok(json(&merge(state_of(&r), extra), note.as_deref()));
+    }
 
     // Refused before anything is sent to Studio (ahead of addPlayers routing too).
     let env_allow = std::env::var("STUDIO_MCP_ALLOW_MULTIPLAYER").ok();
@@ -608,7 +634,10 @@ pub fn tools() -> Vec<Tool> {
              `play` is the Play button: a character spawns and `Players.PlayerAdded` fires. `run` is Run mode, which \
              executes scripts with no player at all. `multiplayer` starts a test with several players for testing \
              replication. `addPlayers` joins more players to a running multiplayer test, for late joins and lobby \
-             fill-up. `state` reports without changing anything.\n\n\
+             fill-up. `state` reports without changing anything. With no studioId, `state` (like `stop` and \
+             `addPlayers`) goes to the running playtest's session when exactly one is connected, instead of \
+             refusing as ambiguous between the editor and its test; while a start is still pending it reports \
+             from the editor, whose testPending state is the meaningful one then.\n\n\
              Play and multiplayer return the playtest server's studioId once it connects. Use that ID directly for \
              `console`, `performance` and `execute_luau`; the editor session has a separate log. If connection takes too \
              long, the reply says so and `list_studios` can find it later.\n\n\
@@ -730,5 +759,12 @@ mod tests {
         assert!(!unreadable_note.contains("looks stuck, not slow"));
         assert!(unreadable_note.contains("edit mode cannot be read here"));
         assert!(unreadable_note.contains("restart Studio"));
+    }
+
+    #[test]
+    fn only_playtest_routes_state_only_when_exactly_one_runs() {
+        assert_eq!(only_playtest(&[]), None);
+        assert_eq!(only_playtest(&["pt-a".to_string()]), Some("pt-a".to_string()));
+        assert_eq!(only_playtest(&["pt-a".to_string(), "pt-b".to_string()]), None);
     }
 }

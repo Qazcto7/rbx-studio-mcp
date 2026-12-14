@@ -216,6 +216,28 @@ await step("fork features: animation build note, release_all failure, bare-hash 
   }
 });
 
+await step("geometry primitive: forwards shape and placement, refuses a blank shape", async () => {
+  const built = await owner.callTool({
+    name: "geometry",
+    arguments: { op: "primitive", shape: "Capsule", size: "4, 8, 4", position: "0, 5, 0", name: "Pill", parent: "Workspace.Deco" },
+  });
+  assert.ok(!built.isError, textOf(built));
+  const call = calls.at(-1);
+  assert.equal(call.op, "geometry.primitive");
+  assert.deepEqual(call.params, { shape: "Capsule", size: "4, 8, 4", position: "0, 5, 0", name: "Pill", parent: "Workspace.Deco", anchor: true });
+
+  for (const shape of ["Cone", "RoundedBox"]) {
+    await owner.callTool({ name: "geometry", arguments: { op: "primitive", shape } });
+    assert.equal(calls.at(-1).params.shape, shape);
+  }
+
+  const count = calls.length;
+  const missing = await owner.callTool({ name: "geometry", arguments: { op: "primitive" } });
+  assert.equal(missing.isError, true, textOf(missing));
+  assert.match(textOf(missing), /primitive needs `shape`/);
+  assert.equal(calls.length, count, "a missing shape must never reach Studio");
+});
+
 await step("SSE: a tool call reaches the plugin and the reply comes back", async () => {
   const r = await owner.callTool({ name: "studio_status", arguments: {} });
   assert.ok(!r.isError, textOf(r));
@@ -272,6 +294,27 @@ await step("two places: ambiguity is refused, then a choice sticks per client", 
   assert.match(textOf(await peer.callTool({ name: "studio_status", arguments: {} })), /AMBIGUOUS_STUDIO/);
   await second.close();
   await fetch(`http://127.0.0.1:${port}/bye?studioId=studio-b`, { method: "POST", headers: HEADER });
+});
+
+await step("playtest state without studioId routes to the one running playtest", async () => {
+  const running = await fakeStudio(
+    port,
+    { studioId: "playtest-a", placeName: "Test Place", placeId: 42, context: "playtest server" },
+    async (frame) => {
+      if (frame.op === "playtest.control")
+        return { ok: true, data: { changed: false, state: { isRunning: true, isEdit: false, playerCount: 1, players: [{ name: "P1", userId: 1 }] } } };
+      return { ok: true, data: {} };
+    },
+  );
+  await sleep(50);
+  // The editor (studio-a) is still connected: an untargeted state call must not
+  // refuse as ambiguous between the two, it answers from the running playtest.
+  const r = await owner.callTool({ name: "playtest", arguments: { op: "state" } });
+  assert.ok(!r.isError, textOf(r));
+  assert.match(textOf(r), /"isRunning":\s*true/);
+  assert.match(textOf(r), /"studioId":\s*"playtest-a"/);
+  await running.close();
+  await fetch(`http://127.0.0.1:${port}/bye?studioId=playtest-a`, { method: "POST", headers: HEADER });
 });
 
 await step("long-poll fallback delivers commands", async () => {

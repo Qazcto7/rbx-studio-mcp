@@ -20,6 +20,8 @@
 
 local GeometryService = game:GetService("GeometryService")
 
+local Workspace = game:GetService("Workspace")
+
 local AssetService = game:GetService("AssetService")
 
 local Dispatch = require(script.Parent.Parent.Dispatch)
@@ -717,6 +719,82 @@ function Geometry.mirror(params: { [string]: any }): { [string]: any }
 	}
 end
 
+--[[
+	Builds one of the engine's own primitives as a MeshPart.
+
+	Capsule, Cone and RoundedBox have no instance representation: a plain Part's
+	`Shape` stops at the box/wedge/cylinder/four-sphere set, so a capsule or a
+	cone could only be had by importing a mesh id -- which needs an asset that
+	already exists. This makes one from nothing, in place, as one undo step.
+
+	`options` is a Dictionary in the engine, but the API dump does not enumerate
+	its keys, so nothing speculative is passed through. The size and placement
+	are set as ordinary part properties on the returned MeshPart instead, which
+	is a documented route that cannot be wrong about a key name. A shape that
+	comes back sized wrong is fixed with `modify` like any other part.
+]]
+function Geometry.primitive(params: { [string]: any }): { [string]: any }
+	local shapeName = tostring(params.shape or "")
+	local okShape, shape = pcall(function()
+		return (Enum.BasicMeshPartShape :: any)[shapeName]
+	end)
+	if not okShape or shape == nil then
+		Dispatch.fail(
+			"BAD_PARAMS",
+			string.format("%q is not a basic mesh shape.", shapeName),
+			"Shapes are Capsule, Cone and RoundedBox."
+		)
+	end
+
+	local ok, result = pcall(function()
+		return (GeometryService :: any):CreateBasicMeshPart(shape)
+	end)
+	if not ok or typeof(result) ~= "Instance" then
+		Dispatch.fail(
+			"GEOMETRY_FAILED",
+			string.format("CreateBasicMeshPart(%s) refused: %s", shapeName, tostring(result)),
+			"This is a Studio-beta API; the shape may be unsupported in this build."
+		)
+	end
+
+	local part = result :: BasePart
+
+	-- Sized and placed through ordinary properties rather than the
+	-- undocumented options dictionary; guarded so a size the shape rejects
+	-- costs the placement rather than raising out of the recording.
+	local size = parseVector(params.size)
+	if size ~= nil then
+		pcall(function()
+			part.Size = size
+		end)
+	end
+	local position = parseVector(params.position)
+
+	local parent = if typeof(params.parent) == "string" and params.parent ~= ""
+		then Paths.resolve(params.parent)
+		else Workspace
+
+	local created: { string } = {}
+	local _, undoable = Undo.record("MCPGeometry", "MCP primitive", function()
+		part.Name = if typeof(params.name) == "string" and params.name ~= ""
+			then params.name
+			else shapeName
+		if position ~= nil then
+			part.CFrame = CFrame.new(position)
+		end
+		part.Anchored = if params.anchor == false then false else true
+		part.Parent = parent
+		table.insert(created, Paths.of(part))
+	end)
+
+	return {
+		shape = shapeName,
+		created = created,
+		path = created[1],
+		undoable = undoable,
+	}
+end
+
 function Geometry.register()
 	Dispatch.registerAll("geometry", {
 		mesh = Geometry.mesh,
@@ -724,6 +802,7 @@ function Geometry.register()
 		fragment = Geometry.fragment,
 		sweep = Geometry.sweep,
 		mirror = Geometry.mirror,
+		primitive = Geometry.primitive,
 	})
 end
 

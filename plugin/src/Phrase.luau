@@ -743,6 +743,10 @@ local DESCRIBERS: { [string]: Describer } = {
 	["geometry.mesh"] = function(params)
 		return "Read the geometry of " .. subjectOf(params.paths, "mesh")
 	end,
+	["geometry.primitive"] = function(params)
+		local shape = tostring(params.shape or "solid")
+		return "Build a " .. shape
+	end,
 
 	["generate.model"] = function(params)
 		local prompt = params.prompt

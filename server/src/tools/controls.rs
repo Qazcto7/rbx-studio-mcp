@@ -95,14 +95,18 @@ fn landing_note(landed: &Value) -> String {
     let (sx, sy, x, y) = (n("/sent/x"), n("/sent/y"), n("/seen/x"), n("/seen/y"));
     let f = |v: f64| to_flat(&json!(v));
     let (dx, dy) = (x - sx, y - sy);
-    if dx == 0.0 && dy == 0.0 {
+    // Sub-pixel read rounding (585 aimed, 585.5 read) is not a distortion: the
+    // client's pointer position comes back in half-steps, so a column within a
+    // pixel is the same column, and only the inset term below is real.
+    let same_column = dx.abs() <= 1.0;
+    if same_column && dy.abs() <= 1.0 {
         return format!(
             "The last click was aimed at ({}, {}) and the client read it there, so screen coordinates are landing exactly.",
             f(sx),
             f(sy)
         );
     }
-    if dx == 0.0 {
+    if same_column && dy < 0.0 {
         return format!(
             "Aimed at ({}, {}), read by the client at ({}, {}) — the same point, {}px apart because a screenshot counts \
              from the top of the window and the game counts from below the topbar. Screenshot coordinates are what to \
@@ -115,8 +119,8 @@ fn landing_note(landed: &Value) -> String {
         );
     }
     format!(
-        "COORDINATES ARE DISTORTED: aimed at ({}, {}), the client read ({}, {}) — off by ({}, {}), and the horizontal \
-         term means this is not just the topbar inset. Emulated landscape does this, and there the map is not a \
+        "COORDINATES ARE DISTORTED: aimed at ({}, {}), the client read ({}, {}) — off by ({}, {}), and that is not \
+         just the topbar inset. Emulated landscape does this, and there the map is not a \
          translation at all — so treat this as one sample: click, read this field again, and correct from the newest \
          one rather than reusing an earlier value.",
         f(sx),
@@ -444,5 +448,24 @@ mod tests {
 
         let tap_step: Step = serde_json::from_value(json!({ "kind": "click", "x": 10, "y": 20 })).unwrap();
         assert!(has_non_release_click(&[tap_step]));
+    }
+
+    #[test]
+    fn landing_note_treats_half_pixel_read_as_the_same_column() {
+        // Measured on a real playtest: aimed (585, 251), read (585.5, 193). The
+        // 0.5px horizontal term is read rounding, the -58 is the topbar inset —
+        // this must not be reported as distorted coordinates.
+        let landed = json!({ "sent": { "x": 585, "y": 251 }, "seen": { "x": 585.5, "y": 193 } });
+        let note = landing_note(&landed);
+        assert!(!note.contains("DISTORTED"), "{note}");
+        assert!(note.contains("58px apart"), "{note}");
+
+        // Landing within a pixel on both axes still counts as exact.
+        let exact = json!({ "sent": { "x": 300, "y": 300 }, "seen": { "x": 300.5, "y": 299.5 } });
+        assert!(landing_note(&exact).contains("landing exactly"));
+
+        // A real horizontal distortion is still reported as one.
+        let warped = json!({ "sent": { "x": 300, "y": 300 }, "seen": { "x": 253, "y": 242 } });
+        assert!(landing_note(&warped).contains("COORDINATES ARE DISTORTED"));
     }
 }
